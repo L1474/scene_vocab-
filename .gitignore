@@ -26,5 +26,12 @@ Thumbs.db
 # Node
 node_modules/
 
+# Screenshots & temp (root only)
+/*.png
+/*.jpg
+
+# Playwright
+.playwright-mcp/
+
 # Claude
 .claude/

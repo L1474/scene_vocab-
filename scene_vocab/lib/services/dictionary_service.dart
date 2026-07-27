@@ -121,6 +121,28 @@ class DictionaryService {
     return (results: <SearchResult>[], fromCore: true);
   }
 
+  /// 批量查询释义（核心词库一次 + stardict 兜底一次）
+  Future<Map<String, String>> batchLookup(List<String> words) async {
+    final result = <String, String>{};
+    final lowerWords = words.map((w) => w.toLowerCase().trim()).toSet().toList();
+    if (lowerWords.isEmpty) return result;
+
+    // 第一层：批量查核心词库（一次 SQL）
+    if (_coreReady) {
+      final coreResults = await _db.batchLookupCore(lowerWords);
+      result.addAll(coreResults);
+    }
+
+    // 第二层：查 stardict 补漏
+    final misses = lowerWords.where((w) => !result.containsKey(w)).toList();
+    if (misses.isNotEmpty && _useStardict) {
+      final stardictResults = await _stardict.batchLookup(misses);
+      result.addAll(stardictResults);
+    }
+
+    return result;
+  }
+
   /// 精确查询
   Future<SearchResult?> lookup(String word) async {
     // 先查核心词表

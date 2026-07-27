@@ -5,11 +5,12 @@ import '../services/database_service.dart';
 import '../services/dictionary_service.dart';
 import '../services/stardict_service.dart';
 import '../services/tts_service.dart';
+import '../services/word_data_parser.dart';
 
-/// 单词详情页（完整版）— 类有道词典
+/// 单词详情页 — 类有道词典，按类别分区展示
 ///
-/// 展示词库中该单词的全部内容：
-/// 音标、词性、Collins星级、考试标签、词形变化、释义、详细解释、词频
+/// 将 ECDICT 的扁平字段解析为结构化数据后分类展示：
+/// 英文释义 / 中文翻译 / 词形变化 / 同根词 / 词频信息
 class WordDetailScreen extends StatefulWidget {
   final String wordText;
   final String meaning;
@@ -35,6 +36,12 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   List<WordBook> _wordBooks = [];
   bool _loading = true;
 
+  // 解析后的结构化数据
+  List<DefinitionEntry> _definitions = [];
+  List<TranslationGroup> _translations = [];
+  ExchangeData? _exchangeData;
+  List<String> _wordFamily = [];
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +53,19 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 
     // 查完整词典
     final entry = await _dictService.lookupFull(widget.wordText);
+
+    // 解析结构化数据
+    List<DefinitionEntry> defs = [];
+    List<TranslationGroup> trans = [];
+    ExchangeData? exch;
+    List<String> family = [];
+
+    if (entry != null) {
+      defs = WordDataParser.parseDefinitions(entry.definition);
+      trans = WordDataParser.parseTranslations(entry.translation);
+      exch = WordDataParser.parseExchange(entry.exchange);
+      family = WordDataParser.deriveWordFamily(entry.word, entry.exchange);
+    }
 
     // 获取单词本列表
     List<WordBook> books = [];
@@ -62,6 +82,10 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     if (mounted) {
       setState(() {
         _entry = entry;
+        _definitions = defs;
+        _translations = trans;
+        _exchangeData = exch;
+        _wordFamily = family;
         _wordBooks = books;
         _loading = false;
       });
@@ -86,6 +110,13 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           wordText: widget.wordText,
           meaning: _entry?.bestMeaning ?? widget.meaning,
           phonetic: _entry?.phonetic,
+          pos: _entry?.pos,
+          collins: _entry?.collins,
+          oxford: _entry?.oxford,
+          tag: _entry?.tag,
+          bnc: _entry?.bnc,
+          frq: _entry?.frq,
+          exchange: _entry?.exchange,
           createdAt: DateTime.now().toIso8601String(),
         );
         wordId = await _dbService.insertWord(newWord);
@@ -111,6 +142,15 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
         );
       }
     }
+  }
+
+  void _navigateToWord(String word) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => WordDetailScreen(
+        wordText: word,
+        meaning: '',
+      ),
+    ));
   }
 
   @override
@@ -169,35 +209,23 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
               if (entry.tag != null && entry.tag!.isNotEmpty)
                 _TagsRow(tag: entry.tag!),
 
-              // ===== 释义（中文翻译） =====
-              if (entry.translation != null && entry.translation!.isNotEmpty)
-                _SectionCard(
-                  title: '释义',
-                  icon: Icons.translate,
-                  child: Text(entry.translation!, style: theme.textTheme.bodyLarge),
-                ),
+              // ===== 英文释义 =====
+              if (_definitions.isNotEmpty)
+                _DefinitionListSection(definitions: _definitions),
 
-              // ===== 英文定义 =====
-              if (entry.definition != null &&
-                  entry.definition!.isNotEmpty &&
-                  entry.definition != entry.translation)
-                _SectionCard(
-                  title: '英文释义',
-                  icon: Icons.menu_book,
-                  child:
-                      Text(entry.definition!, style: theme.textTheme.bodyMedium),
-                ),
+              // ===== 中文翻译 =====
+              if (_translations.isNotEmpty)
+                _TranslationSection(groups: _translations),
 
               // ===== 词形变化 =====
-              if (entry.exchange != null && entry.exchange!.isNotEmpty)
-                _ExchangeSection(exchange: entry.exchange!),
+              if (_exchangeData != null && _exchangeData!.hasAny)
+                _ExchangeCard(data: _exchangeData!),
 
-              // ===== 详细解释 =====
-              if (entry.detail != null && entry.detail!.isNotEmpty)
-                _SectionCard(
-                  title: '详细解释',
-                  icon: Icons.article,
-                  child: Text(entry.detail!, style: theme.textTheme.bodyMedium),
+              // ===== 同根词 =====
+              if (_wordFamily.length > 1)
+                _WordFamilySection(
+                  family: _wordFamily,
+                  onWordTap: _navigateToWord,
                 ),
 
               // ===== 词频信息 =====
@@ -251,6 +279,7 @@ class _WordHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final posList = WordDataParser.parsePosList(pos);
 
     return Card(
       child: Padding(
@@ -279,30 +308,34 @@ class _WordHeader extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            // 词性 + Collins
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (pos != null && pos!.isNotEmpty) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.tertiaryContainer,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      pos!,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onTertiaryContainer,
-                      ),
+            // 词性标签
+            if (posList.isNotEmpty)
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 6,
+                runSpacing: 4,
+                children: posList.map((p) => Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    p.frequency != null
+                        ? '${p.label} ${p.frequency}%'
+                        : p.label,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onTertiaryContainer,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                ],
-                if (collins != null && collins! > 0)
-                  _CollinsStars(stars: collins!),
-              ],
-            ),
+                )).toList(),
+              ),
+
+            // Collins 星级
+            if (collins != null && collins! > 0) ...[
+              const SizedBox(height: 8),
+              _CollinsStars(stars: collins!),
+            ],
 
             const SizedBox(height: 12),
 
@@ -359,16 +392,17 @@ class _TagsRow extends StatelessWidget {
 
     if (tags.isEmpty) return const SizedBox.shrink();
 
-    // 考试标签颜色映射
     final colorMap = {
       'cet4': Colors.blue,
       'cet6': Colors.indigo,
-      'ky': Colors.deepPurple, // 考研
+      'ky': Colors.deepPurple,
       'ielts': Colors.teal,
       'toefl': Colors.orange,
       'gre': Colors.red,
       'sat': Colors.brown,
       'gaokao': Colors.pink,
+      'zk': Colors.green,
+      'gk': Colors.lightGreen,
     };
 
     return Padding(
@@ -401,61 +435,190 @@ class _TagsRow extends StatelessWidget {
   }
 }
 
-/// 词形变化区域
-class _ExchangeSection extends StatelessWidget {
-  final String exchange;
+/// 英文释义列表
+class _DefinitionListSection extends StatelessWidget {
+  final List<DefinitionEntry> definitions;
 
-  const _ExchangeSection({required this.exchange});
-
-  // 解析 exchange 字段
-  static const _labels = {
-    'p': '过去式',
-    'd': '过去分词',
-    'i': '现在分词',
-    's': '复数',
-    '3': '三单',
-    'r': '比较级',
-    't': '最高级',
-    '0': '原型',
-    '1': '变体',
-  };
+  const _DefinitionListSection({required this.definitions});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // 格式：p:did/p:done/d:doing/s:does/3:does
-    final parts = exchange.split('/');
-    final forms = <String, String>{};
-    for (final p in parts) {
-      final colon = p.indexOf(':');
-      if (colon > 0 && colon < p.length - 1) {
-        final key = p.substring(0, colon);
-        final value = p.substring(colon + 1);
-        if (!forms.containsKey(key)) {
-          forms[key] = value;
-        }
-      }
+
+    // 按词性分组
+    final grouped = <String, List<DefinitionEntry>>{};
+    for (final d in definitions) {
+      final key = d.pos ?? '其他';
+      grouped.putIfAbsent(key, () => []);
+      grouped[key]!.add(d);
     }
 
-    if (forms.isEmpty) return const SizedBox.shrink();
+    return _SectionCard(
+      title: '英文释义',
+      icon: Icons.menu_book,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: grouped.entries.map((entry) {
+          final pos = entry.key;
+          final items = entry.value;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (pos != '其他')
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: Text(
+                      pos,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onPrimaryContainer,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ...items.asMap().entries.map((e) => Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (items.length > 1)
+                        Text(
+                          '${e.key + 1}. ',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      Expanded(
+                        child: Text(
+                          e.value.text,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                )),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+/// 中文翻译区域 — 按词性+领域分组
+class _TranslationSection extends StatelessWidget {
+  final List<TranslationGroup> groups;
+
+  const _TranslationSection({required this.groups});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return _SectionCard(
+      title: '中文翻译',
+      icon: Icons.translate,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: groups.map((g) {
+          final hasLabel = g.pos != null || g.domain != null;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hasLabel)
+                  SizedBox(
+                    width: 56,
+                    child: Text(
+                      g.label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: Text(
+                    g.items.join('；'),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+/// 词形变化卡片
+class _ExchangeCard extends StatelessWidget {
+  final ExchangeData data;
+
+  const _ExchangeCard({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final items = WordDataParser.getExchangeList(data);
+
+    if (items.isEmpty) return const SizedBox.shrink();
 
     return _SectionCard(
       title: '词形变化',
       icon: Icons.transform,
       child: Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        children: forms.entries.map((e) {
-          final label = _labels[e.key] ?? e.key;
-          return Chip(
-            avatar: Text(e.value,
-                style: theme.textTheme.labelSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary)),
-            label: Text(label, style: theme.textTheme.labelSmall),
-            visualDensity: VisualDensity.compact,
-          );
-        }).toList(),
+        spacing: 8,
+        runSpacing: 6,
+        children: items.map((e) => Chip(
+          avatar: Text(
+            e.value,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          label: Text(e.label, style: theme.textTheme.labelSmall),
+          visualDensity: VisualDensity.compact,
+        )).toList(),
+      ),
+    );
+  }
+}
+
+/// 同根词区域
+class _WordFamilySection extends StatelessWidget {
+  final List<String> family;
+  final void Function(String word) onWordTap;
+
+  const _WordFamilySection({
+    required this.family,
+    required this.onWordTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return _SectionCard(
+      title: '同根词',
+      icon: Icons.account_tree,
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: family.map((w) => ActionChip(
+          label: Text(w, style: theme.textTheme.labelMedium),
+          onPressed: () => onWordTap(w),
+          visualDensity: VisualDensity.compact,
+        )).toList(),
       ),
     );
   }
@@ -469,8 +632,6 @@ class _FrequencyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return _SectionCard(
       title: '词频信息',
       icon: Icons.bar_chart,

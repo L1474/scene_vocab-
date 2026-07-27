@@ -27,7 +27,7 @@ class DatabaseService {
     final path = join(dbPath, 'scene_vocab.db');
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -79,7 +79,7 @@ class DatabaseService {
       )
     ''');
 
-    // 单词表（独立单词实体）
+    // 单词表（独立单词实体，包含词典元数据）
     await db.execute('''
       CREATE TABLE words (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +88,14 @@ class DatabaseService {
         phonetic TEXT,
         example TEXT,
         notes TEXT,
+        pos TEXT,
+        collins INTEGER,
+        oxford INTEGER,
+        tag TEXT,
+        bnc INTEGER,
+        frq INTEGER,
+        exchange TEXT,
+        detail TEXT,
         created_at TEXT NOT NULL
       )
     ''');
@@ -162,7 +170,9 @@ class DatabaseService {
         oxford INTEGER,
         tag TEXT,
         bnc INTEGER,
-        frq INTEGER
+        frq INTEGER,
+        exchange TEXT,
+        detail TEXT
       )
     ''');
 
@@ -206,6 +216,10 @@ class DatabaseService {
 
     if (oldVersion < 3) {
       await _migrateV2toV3(db);
+    }
+
+    if (oldVersion < 4) {
+      await _migrateV3toV4(db);
     }
   }
 
@@ -366,6 +380,30 @@ class DatabaseService {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_word_book_words_word ON word_book_words(word_id)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_glossary_terms_scene ON glossary_terms(scene_id)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_term_words_term ON term_words(term_id)');
+  }
+
+  /// v3 → v4：扩展单词表和核心词汇表，增加词典元数据字段
+  Future<void> _migrateV3toV4(Database db) async {
+    // 1. 扩展 words 表
+    final wordColumns = ['pos', 'collins', 'oxford', 'tag', 'bnc', 'frq', 'exchange', 'detail'];
+    for (final col in wordColumns) {
+      if (!await _columnExists(db, 'words', col)) {
+        final colType = (col == 'collins' || col == 'oxford' || col == 'bnc' || col == 'frq')
+            ? 'INTEGER'
+            : 'TEXT';
+        await db.execute('ALTER TABLE words ADD COLUMN $col $colType');
+      }
+    }
+
+    // 2. 扩展 core_vocabulary 表
+    for (final col in ['exchange', 'detail']) {
+      if (!await _columnExists(db, 'core_vocabulary', col)) {
+        await db.execute('ALTER TABLE core_vocabulary ADD COLUMN $col TEXT');
+      }
+    }
+
+    // 3. 清空核心词汇表，触发重建（以包含新字段数据）
+    await db.delete('core_vocabulary');
   }
 
   Future<bool> _tableExists(Database db, String table) async {
@@ -753,6 +791,8 @@ class DatabaseService {
         'tag': w['tag'],
         'bnc': w['bnc'],
         'frq': w['frq'],
+        'exchange': w['exchange'],
+        'detail': w['detail'],
       });
     }
     await batch.commit(noResult: true);
@@ -768,6 +808,32 @@ class DatabaseService {
       orderBy: 'collins DESC, bnc ASC',
       limit: limit,
     );
+  }
+
+  /// 批量查核心词库 — 一次 SQL
+  Future<Map<String, String>> batchLookupCore(List<String> words) async {
+    final result = <String, String>{};
+    if (words.isEmpty) return result;
+
+    final db = await database;
+    final lowerWords = words.map((w) => w.toLowerCase().trim()).toList();
+    final placeholders = lowerWords.map((_) => '?').join(',');
+    final args = [...lowerWords, ...lowerWords]; // for word and sw
+
+    final rows = await db.rawQuery(
+      'SELECT word, meaning FROM core_vocabulary '
+      'WHERE LOWER(word) IN ($placeholders) OR LOWER(sw) IN ($placeholders)',
+      args,
+    );
+
+    for (final row in rows) {
+      final word = (row['word']?.toString() ?? '').toLowerCase();
+      final meaning = row['meaning']?.toString() ?? '';
+      if (meaning.isNotEmpty && !result.containsKey(word)) {
+        result[word] = meaning;
+      }
+    }
+    return result;
   }
 
   Future<Map<String, dynamic>?> lookupCore(String word) async {

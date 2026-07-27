@@ -213,6 +213,33 @@ class StardictService {
     return results.map((m) => DictEntry.fromMap(m)).toList();
   }
 
+  /// 批量精确查询
+  Future<Map<String, String>> batchLookup(List<String> words) async {
+    final result = <String, String>{};
+    if (!_initialized || _db == null || words.isEmpty) return result;
+
+    final lowerWords = words.map((w) => w.toLowerCase().trim()).toList();
+    final placeholders = lowerWords.map((_) => '?').join(',');
+    final args = [...lowerWords, ...lowerWords];
+
+    final rows = await _db!.rawQuery(
+      'SELECT word, translation, definition FROM stardict '
+      'WHERE LOWER(word) IN ($placeholders) OR LOWER(sw) IN ($placeholders)',
+      args,
+    );
+
+    for (final row in rows) {
+      final word = (row['word']?.toString() ?? '').toLowerCase();
+      final meaning = row['translation']?.toString() ??
+                      row['definition']?.toString() ??
+                      '';
+      if (meaning.isNotEmpty && !result.containsKey(word)) {
+        result[word] = meaning;
+      }
+    }
+    return result;
+  }
+
   /// 获取总词条数
   Future<int> getEntryCount() async {
     if (!_initialized || _db == null) return 0;
@@ -231,7 +258,7 @@ class StardictService {
     while (true) {
       final batch = await _db!.query(
         'stardict',
-        columns: ['word', 'sw', 'phonetic', 'translation', 'definition', 'pos', 'collins', 'oxford', 'tag', 'bnc', 'frq'],
+        columns: ['word', 'sw', 'phonetic', 'translation', 'definition', 'pos', 'collins', 'oxford', 'tag', 'bnc', 'frq', 'exchange'],
         where: 'collins >= 1 OR tag IS NOT NULL AND tag != \'\'',
         orderBy: 'collins DESC, bnc ASC',
         limit: batchSize,
@@ -252,6 +279,7 @@ class StardictService {
           'tag': row['tag'],
           'bnc': row['bnc'],
           'frq': row['frq'],
+          'exchange': row['exchange'],
         });
       }
 

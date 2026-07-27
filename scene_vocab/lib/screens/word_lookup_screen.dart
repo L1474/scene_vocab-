@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../models/word.dart';
+import '../models/word_book.dart';
+import '../services/database_service.dart';
 import '../services/dictionary_service.dart';
 import '../services/tts_service.dart';
+import 'word_detail_screen.dart';
 
-/// 单词查询页面 - 简洁列表 + 实时搜索
+/// 单词查询页面 — 实时搜索 + 点击进详情 + 直接加入单词本
 class WordLookupScreen extends StatefulWidget {
   const WordLookupScreen({super.key});
 
@@ -14,6 +18,7 @@ class WordLookupScreen extends StatefulWidget {
 class _WordLookupScreenState extends State<WordLookupScreen> {
   final _dict = DictionaryService();
   final _tts = TtsService();
+  final _db = DatabaseService();
   final _controller = TextEditingController();
 
   List<SearchResult> _results = [];
@@ -28,7 +33,6 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
     super.dispose();
   }
 
-  /// 防抖搜索
   void _onChanged(String text) {
     _debounce?.cancel();
     if (text.trim().length < 2) {
@@ -84,9 +88,81 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
     }
   }
 
+  void _openDetail(SearchResult r) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => WordDetailScreen(
+        wordText: r.word,
+        meaning: r.meaning,
+      ),
+    ));
+  }
+
+  Future<void> _addToWordbook(SearchResult r) async {
+    // 获取所有可用单词本
+    List<WordBook> books = [];
+    try {
+      final scenes = await _db.getScenes();
+      for (final scene in scenes) {
+        if (scene.id != null) {
+          final sceneBooks = await _db.getWordBooks(scene.id!);
+          books.addAll(sceneBooks);
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    if (books.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先在场景的「单词本」标签中创建单词本')),
+      );
+      return;
+    }
+
+    // 选单词本
+    final selectedBookId = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择单词本'),
+        children: books.map((book) => SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, book.id),
+          child: Text(book.name),
+        )).toList(),
+      ),
+    );
+
+    if (selectedBookId == null || !mounted) return;
+
+    // 确保 Word 实体存在
+    int? wordId;
+    final existing = await _db.findWordByText(r.word);
+    if (existing != null) {
+      wordId = existing.id;
+    } else {
+      final word = Word(
+        wordText: r.word,
+        meaning: r.meaning,
+        phonetic: r.phonetic,
+        pos: r.pos,
+        collins: r.collins,
+        tag: r.tag,
+        createdAt: DateTime.now().toIso8601String(),
+      );
+      wordId = await _db.insertWord(word);
+    }
+
+    if (wordId != null) {
+      await _db.addWordToBook(selectedBookId, wordId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('"${r.word}" 已加入单词本')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final hasResults = _results.isNotEmpty;
     final query = _controller.text.trim();
 
@@ -157,6 +233,8 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
                             word: r.word,
                             meaning: r.meaning,
                             onSpeak: () => _speak(r.word),
+                            onTap: () => _openDetail(r),
+                            onAddToBook: () => _addToWordbook(r),
                           );
                         },
                       )
@@ -168,58 +246,72 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
   }
 }
 
-/// 单行结果：单词 + 释义 + 发音
+/// 单行结果：单词 + 释义 + 发音 + 加入单词本
 class _ResultRow extends StatelessWidget {
   final String word;
   final String meaning;
   final VoidCallback onSpeak;
+  final VoidCallback onTap;
+  final VoidCallback onAddToBook;
 
   const _ResultRow({
     required this.word,
     required this.meaning,
     required this.onSpeak,
+    required this.onTap,
+    required this.onAddToBook,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  word,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    word,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: theme.colorScheme.primary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  meaning.isNotEmpty ? meaning : '(无释义)',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                  const SizedBox(height: 2),
+                  Text(
+                    meaning.isNotEmpty ? meaning : '(无释义)',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          IconButton(
-            onPressed: onSpeak,
-            icon: const Icon(Icons.volume_up),
-            tooltip: '发音',
-            color: theme.colorScheme.primary,
-            visualDensity: VisualDensity.compact,
-          ),
-        ],
+            IconButton(
+              onPressed: onAddToBook,
+              icon: const Icon(Icons.playlist_add),
+              tooltip: '加入单词本',
+              color: theme.colorScheme.primary,
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              onPressed: onSpeak,
+              icon: const Icon(Icons.volume_up),
+              tooltip: '发音',
+              color: theme.colorScheme.primary,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
       ),
     );
   }

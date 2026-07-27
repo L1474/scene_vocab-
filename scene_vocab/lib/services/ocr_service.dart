@@ -1,10 +1,14 @@
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:image/image.dart' as img;
+import 'package:flutter_tesseract_ocr/flutter_tesseract_ocr.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// OCR 识别结果中的单个词
+/// OCR 引擎
+enum OcrEngine { auto, mlKit, tesseract }
+
+/// OCR 识别结果
 class OcrWord {
   final String text;
   final String? language;
@@ -25,19 +29,16 @@ class OcrWord {
   });
 
   bool get hasRect =>
-      rectLeft != null &&
-      rectTop != null &&
-      rectWidth != null &&
-      rectHeight != null;
+      rectLeft != null && rectTop != null && rectWidth != null && rectHeight != null;
 
   @override
   String toString() => text;
 }
 
-/// OCR 服务 - 使用 Google ML Kit + 图片预处理
-///
-/// 预处理管道：灰度化 → 对比度增强 → 自适应二值化 → 去噪
-/// 可有效提升反光、低对比度场景下的识别率
+/// 状态回调
+typedef OcrStatusCallback = void Function(String message);
+
+/// OCR 服务
 class OcrService {
   static final OcrService _instance = OcrService._internal();
   factory OcrService() => _instance;
@@ -46,167 +47,110 @@ class OcrService {
   final ImagePicker _imagePicker = ImagePicker();
   TextRecognizer? _textRecognizer;
 
+  OcrEngine engine = OcrEngine.auto;
+
+  String? _tessdataPath;
+  bool _tessdataReady = false;
+  bool _tessdataInitFailed = false;
+
+  /// 初始化 Tesseract 训练数据
+  Future<void> _initTessdata() async {
+    if (_tessdataReady || _tessdataInitFailed) return;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      _tessdataPath = '${dir.path}/tessdata';
+      final tessDir = Directory(_tessdataPath!);
+      if (!await tessDir.exists()) {
+        await tessDir.create(recursive: true);
+      }
+
+      final engFile = File('${_tessdataPath!}/eng.traineddata');
+      if (!await engFile.exists()) {
+        final data = await rootBundle.load('assets/tessdata/eng.traineddata');
+        await engFile.writeAsBytes(data.buffer.asUint8List());
+      }
+      _tessdataReady = true;
+      print('[OCR] Tesseract data ready at $_tessdataPath');
+    } catch (e) {
+      _tessdataInitFailed = true;
+      print('[OCR] Tesseract init failed: $e');
+    }
+  }
+
   TextRecognizer _getRecognizer() {
     _textRecognizer ??= TextRecognizer(script: TextRecognitionScript.latin);
     return _textRecognizer!;
   }
 
-  /// 从相机拍摄并识别
-  Future<List<OcrWord>> captureTextFromCamera() async {
+  /// 从相机拍摄
+  Future<List<OcrWord>> captureTextFromCamera({OcrStatusCallback? onStatus}) async {
     final XFile? image = await _imagePicker.pickImage(
       source: ImageSource.camera,
       imageQuality: 90,
+      maxWidth: 1920,
+      maxHeight: 1920,
     );
     if (image == null) return [];
-    return await recognizeFromPath(image.path);
+    return await _recognize(image.path, onStatus: onStatus);
   }
 
-  /// 从相册选择并识别
-  Future<List<OcrWord>> pickImageAndRecognize() async {
+  /// 从相册选择
+  Future<List<OcrWord>> pickImageAndRecognize({OcrStatusCallback? onStatus}) async {
     final XFile? image = await _imagePicker.pickImage(
       source: ImageSource.gallery,
       imageQuality: 90,
+      maxWidth: 1920,
+      maxHeight: 1920,
     );
     if (image == null) return [];
-    return await recognizeFromPath(image.path);
+    return await _recognize(image.path, onStatus: onStatus);
   }
 
-  /// 从指定路径识别（自动预处理）
-  Future<List<OcrWord>> recognizeFromPath(String imagePath) async {
-    // 预处理图片用于 OCR
-    final processedPath = await _preprocessImage(imagePath);
-
-    // 用预处理后的图片做 OCR
-    final words = await _recognizeFromImage(processedPath);
-    return words;
+  /// 从路径识别
+  Future<List<OcrWord>> recognizeFromPath(String imagePath, {OcrStatusCallback? onStatus}) async {
+    return await _recognize(imagePath, onStatus: onStatus);
   }
 
-  // ==================== 图片预处理 ====================
+  Future<List<OcrWord>> _recognize(String imagePath, {OcrStatusCallback? onStatus}) async {
+    // 手动离线模式
+    if (engine == OcrEngine.tesseract) {
+      onStatus?.call('Tesseract 识别中...');
+      return await _runTesseract(imagePath);
+    }
 
-  /// 图片预处理管道
-  ///
-  /// 灰度化 → 增强对比度 → 自适应二值化 → 去噪
-  /// 返回预处理后的临时文件路径
-  Future<String> _preprocessImage(String imagePath) async {
+    // 手动 ML Kit 模式
+    if (engine == OcrEngine.mlKit) {
+      return await _runMlKit(imagePath);
+    }
+
+    // 自动模式：ML Kit 优先
+    final result = await _runMlKit(imagePath);
+
+    if (result.isNotEmpty) return result;
+
+    // 降级 Tesseract
+    onStatus?.call('ML Kit 未识别到文字，尝试离线引擎...');
+    return await _runTesseract(imagePath);
+  }
+
+  /// ML Kit 识别（原始逻辑）
+  Future<List<OcrWord>> _runMlKit(String imagePath) async {
     try {
       final file = File(imagePath);
-      final bytes = await file.readAsBytes();
-      final original = img.decodeImage(bytes);
-      if (original == null) return imagePath;
+      if (!await file.exists()) return [];
 
-      // 1. 灰度化
-      var processed = img.grayscale(original);
+      final inputImage = InputImage.fromFilePath(imagePath);
+      final recognizer = _getRecognizer();
+      final recognizedText = await recognizer.processImage(inputImage);
 
-      // 2. 增强对比度（拉大字迹与背景的差距）
-      processed = img.contrast(processed, 1.5) ?? processed;
+      final words = <OcrWord>[];
+      for (final block in recognizedText.blocks) {
+        for (final line in block.lines) {
+          for (final element in line.elements) {
+            final text = element.text.trim();
+            if (text.isEmpty || text.length < 2) continue;
+            if (!text.contains(RegExp(r'[a-zA-Z]'))) continue;
 
-      // 3. 自适应二值化 — 将图片转为纯黑白，有效消除反光和阴影
-      //    先轻微模糊去噪
-      processed = img.gaussianBlur(processed, 1);
-
-      //    然后应用自适应阈值
-      processed = _adaptiveThreshold(processed, blockSize: 15, c: 5);
-
-      // 4. 编码输出
-      final outputBytes = img.encodePng(processed);
-      final tmpDir = await getTemporaryDirectory();
-      final tmpFile = File('${tmpDir.path}/ocr_preprocessed.png');
-      await tmpFile.writeAsBytes(outputBytes);
-
-      return tmpFile.path;
-    } catch (_) {
-      // 预处理失败时回退到原图
-      return imagePath;
-    }
-  }
-
-  /// 自适应阈值二值化
-  ///
-  /// 对每个像素，以其周围 blockSize×blockSize 区域的均值减去常量 c 作为阈值
-  /// 像素 > 阈值 → 白色，否则 → 黑色
-  img.Image _adaptiveThreshold(img.Image src, {int blockSize = 15, int c = 5}) {
-    final dst = img.Image(src.width, src.height);
-    final half = blockSize ~/ 2;
-    // 先计算积分图加速均值计算
-    final integral = _buildIntegralImage(src);
-
-    for (int y = 0; y < src.height; y++) {
-      for (int x = 0; x < src.width; x++) {
-        // 计算以 (x, y) 为中心的 blockSize×blockSize 区域的均值
-        final x1 = (x - half).clamp(0, src.width - 1);
-        final y1 = (y - half).clamp(0, src.height - 1);
-        final x2 = (x + half).clamp(0, src.width - 1);
-        final y2 = (y + half).clamp(0, src.height - 1);
-
-        final area = (x2 - x1 + 1) * (y2 - y1 + 1);
-        final sum = _getIntegralSum(integral, x1, y1, x2, y2);
-        final mean = sum ~/ area;
-        final threshold = mean - c;
-
-        final pixel = src.getPixel(x, y);
-        final luminance = img.getLuminance(pixel);
-        final value = luminance > threshold ? 255 : 0;
-
-        final color = img.getColor(value, value, value);
-        dst.setPixel(x, y, color);
-      }
-    }
-    return dst;
-  }
-
-  /// 构建积分图（用于快速计算矩形区域像素和）
-  List<List<int>> _buildIntegralImage(img.Image src) {
-    final h = src.height;
-    final w = src.width;
-    final integral = List.generate(h + 1, (_) => List.filled(w + 1, 0));
-
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final pixel = src.getPixel(x, y);
-        final lum = img.getLuminance(pixel);
-        integral[y + 1][x + 1] = lum +
-            integral[y][x + 1] +
-            integral[y + 1][x] -
-            integral[y][x];
-      }
-    }
-    return integral;
-  }
-
-  int _getIntegralSum(List<List<int>> integral, int x1, int y1, int x2, int y2) {
-    return integral[y2 + 1][x2 + 1] -
-        integral[y1][x2 + 1] -
-        integral[y2 + 1][x1] +
-        integral[y1][x1];
-  }
-
-  // ==================== OCR 识别 ====================
-
-  Future<List<OcrWord>> _recognizeFromImage(String imagePath) async {
-    try {
-      return await _doRecognize(imagePath);
-    } catch (_) {
-      try {
-        return await _doRecognize(imagePath);
-      } catch (_) {
-        return [];
-      }
-    }
-  }
-
-  Future<List<OcrWord>> _doRecognize(String imagePath) async {
-    final inputImage = InputImage.fromFilePath(imagePath);
-    final recognizer = _getRecognizer();
-    final RecognizedText recognizedText =
-        await recognizer.processImage(inputImage);
-
-    final List<OcrWord> words = [];
-
-    for (final block in recognizedText.blocks) {
-      for (final line in block.lines) {
-        for (final element in line.elements) {
-          final text = element.text.trim();
-          if (text.isNotEmpty && _isValidEnglishWord(text)) {
             final rect = element.boundingBox;
             words.add(OcrWord(
               text: text.toLowerCase(),
@@ -222,29 +166,63 @@ class OcrService {
           }
         }
       }
-    }
 
-    return _filterWords(words);
-  }
-
-  List<OcrWord> _filterWords(List<OcrWord> words) {
-    final seen = <String>{};
-    final filtered = <OcrWord>[];
-
-    for (final word in words) {
-      final key = word.text.toLowerCase();
-      if (!seen.contains(key) && key.length >= 2) {
-        seen.add(key);
-        filtered.add(word);
+      // 去重
+      final seen = <String>{};
+      final filtered = <OcrWord>[];
+      for (final w in words) {
+        if (!seen.contains(w.text)) {
+          seen.add(w.text);
+          filtered.add(w);
+        }
       }
+      return filtered;
+    } catch (e) {
+      print('[OCR] ML Kit error: $e');
+      return [];
     }
-
-    return filtered;
   }
 
-  bool _isValidEnglishWord(String text) {
-    final regex = RegExp(r"^[a-zA-Z]+(?:[-'][a-zA-Z]+)*$");
-    return regex.hasMatch(text) && text.length >= 2;
+  /// Tesseract 识别
+  Future<List<OcrWord>> _runTesseract(String imagePath) async {
+    await _initTessdata();
+    if (!_tessdataReady || _tessdataPath == null) {
+      print('[OCR] Tesseract not ready');
+      return [];
+    }
+
+    try {
+      print('[OCR] Tesseract starting: $imagePath tessdata=$_tessdataPath');
+      final text = await FlutterTesseractOcr.extractText(
+        imagePath,
+        language: 'eng',
+        args: {
+          'tessdata': _tessdataPath!,
+        },
+      );
+      print('[OCR] Tesseract raw output length: ${text.length}');
+      print('[OCR] Tesseract first 200 chars: ${text.substring(0, text.length.clamp(0, 200))}');
+
+      if (text.trim().isEmpty) return [];
+
+      final words = <OcrWord>[];
+      final seen = <String>{};
+      for (final line in text.split('\n')) {
+        for (final token in line.split(RegExp(r'\s+'))) {
+          final clean = token.trim().replaceAll(RegExp(r'[^a-zA-Z]'), '').toLowerCase();
+          if (clean.length < 2) continue;
+          if (!seen.contains(clean)) {
+            seen.add(clean);
+            words.add(OcrWord(text: clean, confidence: 0.7));
+          }
+        }
+      }
+      print('[OCR] Tesseract found ${words.length} words');
+      return words;
+    } catch (e) {
+      print('[OCR] Tesseract error: $e');
+      return [];
+    }
   }
 
   Future<void> dispose() async {

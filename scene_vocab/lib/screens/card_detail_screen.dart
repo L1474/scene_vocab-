@@ -7,6 +7,7 @@ import '../models/word.dart';
 import '../models/word_book.dart';
 import '../services/database_service.dart';
 import '../services/dictionary_service.dart';
+import '../widgets/word_detail_popup.dart';
 import 'word_detail_screen.dart';
 
 /// 卡片详情页 — 图片区域 + 取词列表
@@ -30,6 +31,9 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   bool _loading = true;
   bool _showBoxes = false;
   Size? _originalImageSize; // 原始图片尺寸（像素）
+
+  // 多选状态
+  final Set<int> _selectedWordIds = {};
 
   @override
   void initState() {
@@ -61,6 +65,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
 
   Future<void> _loadData() async {
     setState(() => _loading = true);
+    _selectedWordIds.clear(); // 清除选择状态，防止残留已删除 ID
     final cws = await _dbService.getCapturedWords(widget.card.id!);
     final books = await _dbService.getWordBooks(widget.card.sceneId);
     if (mounted) {
@@ -84,7 +89,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
 
   Future<void> _addToWordBook(CapturedWord cw) async {
     if (_wordBooks.isEmpty) {
-      final create = await showDialog<bool>(
+      await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('没有单词本'),
@@ -143,6 +148,87 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     }
   }
 
+  // ======================== 删除操作 ========================
+
+  Future<void> _deleteWord(CapturedWord cw) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除取词'),
+        content: Text('确定要删除 "${cw.wordText}" 吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && cw.id != null) {
+      await _dbService.deleteCapturedWord(cw.id!);
+      _loadData();
+    }
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedWordIds.isEmpty) return;
+    final count = _selectedWordIds.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('批量删除'),
+        content: Text('确定要删除选中的 $count 个取词吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      for (final id in _selectedWordIds) {
+        await _dbService.deleteCapturedWord(id);
+      }
+      setState(() => _selectedWordIds.clear());
+      _loadData();
+    }
+  }
+
+  void _toggleSelectAll() {
+    setState(() {
+      if (_selectedWordIds.length == _capturedWords.length &&
+          _capturedWords.isNotEmpty) {
+        _selectedWordIds.clear();
+      } else {
+        _selectedWordIds.addAll(
+          _capturedWords
+              .where((cw) => cw.id != null)
+              .map((cw) => cw.id!),
+        );
+      }
+    });
+  }
+
+  void _toggleWordSelect(CapturedWord cw) {
+    setState(() {
+      if (cw.id == null) return;
+      if (_selectedWordIds.contains(cw.id)) {
+        _selectedWordIds.remove(cw.id);
+      } else {
+        _selectedWordIds.add(cw.id!);
+      }
+    });
+  }
+
   /// 缩放取词框：原始图片坐标 → 显示坐标（返回位置+尺寸）
   Rect _scaleRect(CapturedWord cw, Size displaySize) {
     if (_originalImageSize == null || !cw.hasRect) {
@@ -163,10 +249,54 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final hasImage = widget.card.imagePath != null;
+    final hasSelection = _selectedWordIds.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.card.name),
+        actions: [
+          PopupMenuButton<String>(
+            onSelected: (value) async {
+              if (value == 'delete') {
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('删除卡片'),
+                    content: Text('确定要删除 "${widget.card.name}" 吗？\n该卡片下的所有取词也会被删除。'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('删除'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirm == true && widget.card.id != null) {
+                  await _dbService.deleteCard(widget.card.id!);
+                  if (mounted) {
+                    Navigator.pop(context, true);
+                  }
+                }
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'delete',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete, color: Colors.red),
+                    SizedBox(width: 8),
+                    Text('删除卡片', style: TextStyle(color: Colors.red)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -180,22 +310,41 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                     const Divider(),
                   ],
 
-                  // 取词列表
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        Icon(Icons.list_alt, size: 20, color: theme.colorScheme.primary),
-                        const SizedBox(width: 8),
-                        Text(
-                          '取词列表（${_capturedWords.length}）',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: theme.colorScheme.primary,
+                  // 取词列表工具栏
+                  if (_capturedWords.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                      child: Row(
+                        children: [
+                          Icon(Icons.list_alt, size: 20, color: theme.colorScheme.primary),
+                          const SizedBox(width: 8),
+                          Text(
+                            '取词列表（${_capturedWords.length}）',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
                           ),
-                        ),
-                      ],
+                          const Spacer(),
+                          if (hasSelection)
+                            IconButton(
+                              onPressed: _deleteSelected,
+                              icon: const Icon(Icons.delete, size: 20),
+                              color: Colors.red,
+                              tooltip: '删除选中',
+                            ),
+                          TextButton(
+                            onPressed: _toggleSelectAll,
+                            child: Text(
+                              _selectedWordIds.length == _capturedWords.length &&
+                                      _capturedWords.isNotEmpty
+                                  ? '取消全选'
+                                  : '全选',
+                              style: theme.textTheme.labelSmall,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
 
                   if (_capturedWords.isEmpty)
                     Padding(
@@ -212,6 +361,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                   else
                     ..._capturedWords.map((cw) => _CapturedWordRow(
                           capturedWord: cw,
+                          isSelected: _selectedWordIds.contains(cw.id),
                           onTap: () {
                             Navigator.push(
                               context,
@@ -225,6 +375,10 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                           },
                           onAddToBook: () => _addToWordBook(cw),
                           onLookup: () => _lookupAndUpdateMeaning(cw),
+                          onDelete: () => _deleteWord(cw),
+                          onToggleSelect: (selected) {
+                            _toggleWordSelect(cw);
+                          },
                         )),
 
                   const SizedBox(height: 16),
@@ -259,41 +413,54 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
 
           return Stack(
             children: [
-              // 图片
-              Image.file(
-                File(widget.card.imagePath!),
-                fit: BoxFit.contain,
-                width: double.infinity,
-                errorBuilder: (_, __, ___) => const SizedBox(
-                  height: 200,
-                  child: Center(child: Text('图片加载失败')),
+              // 可缩放图片 + 取词框
+              InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 4.0,
+                child: SizedBox(
+                  width: displayW,
+                  height: displayH,
+                  child: Stack(
+                    children: [
+                      Image.file(
+                        File(widget.card.imagePath!),
+                        fit: BoxFit.fill,
+                        width: displayW,
+                        height: displayH,
+                        errorBuilder: (_, __, ___) => const SizedBox(
+                          height: 200,
+                          child: Center(child: Text('图片加载失败')),
+                        ),
+                      ),
+
+                      // OCR 取词框覆盖层 — 透明边框矩形
+                      if (_showBoxes)
+                        ..._capturedWords.where((cw) => cw.hasRect).map((cw) {
+                          final rect = _scaleRect(cw, Size(displayW, displayH));
+                          return Positioned(
+                            left: rect.left,
+                            top: rect.top,
+                            width: rect.width,
+                            height: rect.height,
+                            child: GestureDetector(
+                              onTap: () => _showWordPopup(cw),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: theme.colorScheme.primary.withValues(alpha: 0.85),
+                                    width: 0.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
                 ),
               ),
 
-              // OCR 取词框覆盖层 — 透明边框矩形
-              if (_showBoxes)
-                ..._capturedWords.where((cw) => cw.hasRect).map((cw) {
-                  final rect = _scaleRect(cw, Size(displayW, displayH));
-                  return Positioned(
-                    left: rect.left,
-                    top: rect.top,
-                    width: rect.width,
-                    height: rect.height,
-                    child: GestureDetector(
-                      onTap: () => _showWordPopup(cw),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: theme.colorScheme.primary.withValues(alpha: 0.85),
-                            width: 0.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-
-              // 提示
+              // 提示（不参与缩放）
               Positioned(
                 bottom: 8,
                 right: 8,
@@ -319,89 +486,33 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   }
 
   void _showWordPopup(CapturedWord cw) {
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                cw.wordText,
-                style: Theme.of(ctx).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                cw.meaning ?? '(暂未释义)',
-                style: Theme.of(ctx).textTheme.bodyLarge,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                alignment: WrapAlignment.end,
-                runSpacing: 4,
-                children: [
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _addToWordBook(cw);
-                    },
-                    icon: const Icon(Icons.playlist_add, size: 16),
-                    label: const Text('加入单词本'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => WordDetailScreen(
-                            wordText: cw.wordText,
-                            meaning: cw.meaning ?? '',
-                          ),
-                        ),
-                      );
-                    },
-                    child: const Text('查看详情'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('关闭'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+    WordDetailPopup.show(
+      context,
+      wordText: cw.wordText,
+      meaning: cw.meaning ?? '',
+      wordId: cw.wordId,
     );
   }
 }
 
-/// 取词行组件
+/// 取词行组件 — 支持多选、删除
 class _CapturedWordRow extends StatelessWidget {
   final CapturedWord capturedWord;
+  final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback onAddToBook;
   final VoidCallback onLookup;
+  final VoidCallback onDelete;
+  final ValueChanged<bool?>? onToggleSelect;
 
   const _CapturedWordRow({
     required this.capturedWord,
+    required this.isSelected,
     required this.onTap,
     required this.onAddToBook,
     required this.onLookup,
+    required this.onDelete,
+    this.onToggleSelect,
   });
 
   @override
@@ -415,9 +526,17 @@ class _CapturedWordRow extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Row(
             children: [
+              // 多选 Checkbox
+              Checkbox(
+                value: isSelected,
+                onChanged: onToggleSelect,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              // 单词 + 释义
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -448,6 +567,7 @@ class _CapturedWordRow extends StatelessWidget {
                   ],
                 ),
               ),
+              // 操作按钮
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -463,6 +583,13 @@ class _CapturedWordRow extends StatelessWidget {
                     icon: Icon(Icons.playlist_add, size: 20,
                         color: theme.colorScheme.tertiary),
                     tooltip: '加入单词本',
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  IconButton(
+                    onPressed: onDelete,
+                    icon: const Icon(Icons.close, size: 18),
+                    color: theme.colorScheme.error,
+                    tooltip: '删除',
                     visualDensity: VisualDensity.compact,
                   ),
                 ],

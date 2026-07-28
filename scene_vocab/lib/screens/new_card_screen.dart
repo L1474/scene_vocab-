@@ -11,7 +11,7 @@ import '../models/word_book.dart';
 import '../services/database_service.dart';
 import '../services/ocr_service.dart';
 import '../services/dictionary_service.dart';
-import 'word_detail_screen.dart';
+import '../widgets/word_detail_popup.dart';
 
 /// 新建卡片页面 - 拍照取词
 class NewCardScreen extends StatefulWidget {
@@ -240,12 +240,11 @@ class _NewCardScreenState extends State<NewCardScreen> {
 
   void _showWordDetail(OcrWord w) {
     final wordText = _displayText(w);
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => WordDetailScreen(
-        wordText: wordText,
-        meaning: _meanings[w.text] ?? '',
-      ),
-    ));
+    WordDetailPopup.show(
+      context,
+      wordText: wordText,
+      meaning: _meanings[w.text] ?? '',
+    );
   }
 
   /// 缩放取词框坐标
@@ -484,7 +483,7 @@ class _NewCardScreenState extends State<NewCardScreen> {
                 ),
               ]),
               const SizedBox(height: 8),
-              ..._ocrWords.map((w) => _buildWordRow(theme, w)),
+              ..._ocrWords.map((w) => _buildWordRow(theme, w, key: ValueKey(w.text))),
             ],
 
             const SizedBox(height: 24),
@@ -514,73 +513,85 @@ class _NewCardScreenState extends State<NewCardScreen> {
       }
 
       return Stack(children: [
-        // 图片
+        // 可缩放图片 + 取词框
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: Image.file(
-            File(_imagePath!),
-            fit: BoxFit.contain,
-            width: double.infinity,
-            errorBuilder: (_, __, ___) =>
-                const SizedBox(height: 200, child: Center(child: Text('图片加载失败'))),
-          ),
-        ),
-
-        // OCR 取词框
-        if (_showBoxes && !_isScanning)
-          ..._ocrWords.where((w) => w.hasRect).map((w) {
-            final rect = _scaleRect(w, Size(displayW, displayH));
-            return Positioned(
-              left: rect.left,
-              top: rect.top,
-              width: rect.width,
-              height: rect.height,
-              child: GestureDetector(
-                onTap: () => _showWordDetail(w),
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.8),
-                      width: 0.5,
-                    ),
-                  ),
+          child: InteractiveViewer(
+            minScale: 1.0,
+            maxScale: 4.0,
+            child: SizedBox(
+              width: displayW,
+              height: displayH,
+              child: Stack(children: [
+                Image.file(
+                  File(_imagePath!),
+                  fit: BoxFit.fill,
+                  width: displayW,
+                  height: displayH,
+                  errorBuilder: (_, __, ___) =>
+                      const SizedBox(height: 200, child: Center(child: Text('图片加载失败'))),
                 ),
-              ),
-            );
-          }),
-
-        // 加载中 / 提示
-        Positioned(
-          bottom: 8, right: 8,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(8),
+                // OCR 取词框
+                if (_showBoxes && !_isScanning)
+                  ..._ocrWords.where((w) => w.hasRect).map((w) {
+                    final rect = _scaleRect(w, Size(displayW, displayH));
+                    return Positioned(
+                      left: rect.left,
+                      top: rect.top,
+                      width: rect.width,
+                      height: rect.height,
+                      child: GestureDetector(
+                        onTap: () => _showWordDetail(w),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: theme.colorScheme.primary.withValues(alpha: 0.8),
+                              width: 0.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+              ]),
             ),
-            child: _isScanning
-                ? Row(mainAxisSize: MainAxisSize.min, children: [
-                    const SizedBox(width: 12, height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white)),
-                    const SizedBox(width: 6),
-                    Text(_ocrStatus ?? '识别中...',
-                        style: theme.textTheme.labelSmall?.copyWith(color: Colors.white)),
-                  ])
-                : Text(
-                    _showBoxes ? '点击取词框查看详情' : '显示取词框',
-                    style: theme.textTheme.labelSmall?.copyWith(color: Colors.white),
-                  ),
           ),
         ),
+
+        // 加载中 / 提示（不参与缩放）
+        if (!_isScanning || _ocrStatus != null)
+          Positioned(
+            bottom: 8, right: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: _isScanning
+                  ? Row(mainAxisSize: MainAxisSize.min, children: [
+                      const SizedBox(width: 12, height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white)),
+                      const SizedBox(width: 6),
+                      Text(_ocrStatus ?? '识别中...',
+                          style: theme.textTheme.labelSmall?.copyWith(color: Colors.white)),
+                    ])
+                  : Text(
+                      _showBoxes ? '点击取词框查看详情' : '显示取词框',
+                      style: theme.textTheme.labelSmall?.copyWith(color: Colors.white),
+                    ),
+            ),
+          ),
       ]);
     });
   }
 
-  Widget _buildWordRow(ThemeData theme, OcrWord w) {
+  Widget _buildWordRow(ThemeData theme, OcrWord w, {Key? key}) {
     final text = _displayText(w);
     final meaning = _getMeaning(w);
 
     return Card(
+      key: key,
       margin: const EdgeInsets.only(bottom: 6),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

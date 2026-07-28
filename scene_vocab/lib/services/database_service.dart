@@ -157,25 +157,6 @@ class DatabaseService {
       )
     ''');
 
-    // 核心词汇表
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS core_vocabulary (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        word TEXT NOT NULL,
-        sw TEXT,
-        phonetic TEXT,
-        meaning TEXT NOT NULL,
-        pos TEXT,
-        collins INTEGER,
-        oxford INTEGER,
-        tag TEXT,
-        bnc INTEGER,
-        frq INTEGER,
-        exchange TEXT,
-        detail TEXT
-      )
-    ''');
-
     // 索引
     await db.execute('CREATE INDEX IF NOT EXISTS idx_cards_scene ON cards(scene_id)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_captured_words_card ON captured_words(card_id)');
@@ -186,9 +167,6 @@ class DatabaseService {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_word_book_words_word ON word_book_words(word_id)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_glossary_terms_scene ON glossary_terms(scene_id)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_term_words_term ON term_words(term_id)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_core_word ON core_vocabulary(word)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_core_sw ON core_vocabulary(sw)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_core_collins ON core_vocabulary(collins)');
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -766,104 +744,6 @@ class DatabaseService {
       whereArgs: ['%$query%', '%$query%'],
       orderBy: 'created_at DESC',
     );
-  }
-
-  // ==================== 核心词汇表 ====================
-
-  Future<bool> isCoreVocabularyPopulated() async {
-    final db = await database;
-    final result = await db.rawQuery('SELECT COUNT(*) as cnt FROM core_vocabulary');
-    return (Sqflite.firstIntValue(result) ?? 0) > 0;
-  }
-
-  Future<void> bulkInsertCoreWords(List<Map<String, dynamic>> words) async {
-    final db = await database;
-    final batch = db.batch();
-    for (final w in words) {
-      batch.insert('core_vocabulary', {
-        'word': w['word'],
-        'sw': w['sw'],
-        'phonetic': w['phonetic'],
-        'meaning': w['meaning'],
-        'pos': w['pos'],
-        'collins': w['collins'],
-        'oxford': w['oxford'],
-        'tag': w['tag'],
-        'bnc': w['bnc'],
-        'frq': w['frq'],
-        'exchange': w['exchange'],
-        'detail': w['detail'],
-      });
-    }
-    await batch.commit(noResult: true);
-  }
-
-  Future<List<Map<String, dynamic>>> searchCore(String query, {int limit = 50}) async {
-    final db = await database;
-    final clean = query.toLowerCase().trim();
-    return await db.query(
-      'core_vocabulary',
-      where: 'LOWER(word) LIKE ? OR LOWER(sw) LIKE ? OR LOWER(meaning) LIKE ?',
-      whereArgs: ['%$clean%', '%$clean%', '%$clean%'],
-      orderBy: 'collins DESC, bnc ASC',
-      limit: limit,
-    );
-  }
-
-  /// 批量查核心词库 — 一次 SQL
-  Future<Map<String, String>> batchLookupCore(List<String> words) async {
-    final result = <String, String>{};
-    if (words.isEmpty) return result;
-
-    final db = await database;
-    final lowerWords = words.map((w) => w.toLowerCase().trim()).toList();
-    final placeholders = lowerWords.map((_) => '?').join(',');
-    final args = [...lowerWords, ...lowerWords]; // for word and sw
-
-    final rows = await db.rawQuery(
-      'SELECT word, meaning FROM core_vocabulary '
-      'WHERE LOWER(word) IN ($placeholders) OR LOWER(sw) IN ($placeholders)',
-      args,
-    );
-
-    for (final row in rows) {
-      final word = (row['word']?.toString() ?? '').toLowerCase();
-      final meaning = row['meaning']?.toString() ?? '';
-      if (meaning.isNotEmpty && !result.containsKey(word)) {
-        result[word] = meaning;
-      }
-    }
-    return result;
-  }
-
-  Future<Map<String, dynamic>?> lookupCore(String word) async {
-    final db = await database;
-    final clean = word.toLowerCase().trim();
-    final results = await db.query(
-      'core_vocabulary',
-      where: 'LOWER(word) = ? OR LOWER(sw) = ?',
-      whereArgs: [clean, clean],
-      limit: 1,
-    );
-    return results.isNotEmpty ? results.first : null;
-  }
-
-  Future<List<Map<String, dynamic>>> prefixCore(String prefix, {int limit = 20}) async {
-    final db = await database;
-    final clean = prefix.toLowerCase().trim();
-    return await db.query(
-      'core_vocabulary',
-      where: 'LOWER(word) LIKE ?',
-      whereArgs: ['$clean%'],
-      orderBy: 'collins DESC, bnc ASC',
-      limit: limit,
-    );
-  }
-
-  Future<int> getCoreWordCount() async {
-    final db = await database;
-    final result = await db.rawQuery('SELECT COUNT(*) as cnt FROM core_vocabulary');
-    return Sqflite.firstIntValue(result) ?? 0;
   }
 
   /// 关闭数据库

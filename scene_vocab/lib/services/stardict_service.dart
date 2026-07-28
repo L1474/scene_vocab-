@@ -74,7 +74,7 @@ class DictEntry {
 
 /// StarDict 词典服务 - 从 stardict.db 查询单词
 ///
-/// 数据库包含 340万+ 英汉词条，使用 SQLite 查询。
+/// 数据库包含 77万+ 英汉词条，使用 SQLite 查询。
 /// 需要在设备上放置 stardict.db 文件。
 class StardictService {
   static final StardictService _instance = StardictService._internal();
@@ -137,25 +137,17 @@ class StardictService {
   Future<DictEntry?> lookup(String word) async {
     if (!_initialized || _db == null) return null;
 
-    final cleanWord = word.toLowerCase().trim();
+    final q = word.toLowerCase().trim();
+    if (q.isEmpty) return null;
 
-    // 先精确匹配
-    var results = await _db!.query(
+    // 精确匹配（LIKE 不区分大小写，能利用索引）
+    final results = await _db!.query(
       'stardict',
-      where: 'LOWER(word) = ?',
-      whereArgs: [cleanWord],
+      where: 'word LIKE ? OR sw LIKE ?',
+      whereArgs: [q, q],
+      orderBy: 'CASE WHEN LOWER(word) = ? THEN 0 ELSE 1 END',
       limit: 1,
     );
-
-    if (results.isEmpty) {
-      // 再尝试 sw (simplified word) 匹配
-      results = await _db!.query(
-        'stardict',
-        where: 'LOWER(sw) = ?',
-        whereArgs: [cleanWord],
-        limit: 1,
-      );
-    }
 
     if (results.isEmpty) return null;
     return DictEntry.fromMap(results.first);
@@ -165,34 +157,34 @@ class StardictService {
   Future<List<DictEntry>> prefixSearch(String prefix, {int limit = 20}) async {
     if (!_initialized || _db == null) return [];
 
-    final cleanPrefix = prefix.toLowerCase().trim();
-    if (cleanPrefix.isEmpty) return [];
+    final q = prefix.toLowerCase().trim();
+    if (q.isEmpty) return [];
 
-    final results = await _db!.query(
-      'stardict',
-      where: 'LOWER(sw) LIKE ?',
-      whereArgs: ['$cleanPrefix%'],
-      orderBy: 'collins DESC, bnc DESC',
-      limit: limit,
+    final results = await _db!.rawQuery(
+      'SELECT * FROM stardict WHERE word LIKE ? || \'%\' '
+      'ORDER BY LENGTH(word) ASC, collins DESC '
+      'LIMIT ?',
+      [q, limit],
     );
 
     return results.map((m) => DictEntry.fromMap(m)).toList();
   }
 
-  /// 模糊搜索（在 word 和 translation 中搜索）
+  /// 搜索 — 前缀匹配（输入 "hur" → "hurt", "hurry", "hurricane"）
+  /// 优先精确匹配，然后按词长 + 词频排序
   Future<List<DictEntry>> search(String query, {int limit = 50}) async {
     if (!_initialized || _db == null) return [];
 
-    final cleanQuery = query.toLowerCase().trim();
-    if (cleanQuery.isEmpty) return [];
+    final q = query.toLowerCase().trim();
+    if (q.isEmpty) return [];
 
-    // LIKE 搜索
-    final results = await _db!.query(
-      'stardict',
-      where: 'LOWER(word) LIKE ? OR LOWER(translation) LIKE ?',
-      whereArgs: ['%$cleanQuery%', '%$cleanQuery%'],
-      orderBy: 'collins DESC, bnc DESC, frq DESC',
-      limit: limit,
+    // 前缀搜索：word LIKE 'q%' — 利用索引，毫秒级
+    final results = await _db!.rawQuery(
+      'SELECT * FROM stardict WHERE word LIKE ? || \'%\' OR sw LIKE ? || \'%\' '
+      'ORDER BY CASE WHEN LOWER(word) = ? THEN 0 ELSE 1 END, '
+      'LENGTH(word) ASC, collins DESC, bnc ASC '
+      'LIMIT ?',
+      [q, q, q, limit],
     );
 
     return results.map((m) => DictEntry.fromMap(m)).toList();
@@ -224,7 +216,7 @@ class StardictService {
 
     final rows = await _db!.rawQuery(
       'SELECT word, translation, definition FROM stardict '
-      'WHERE LOWER(word) IN ($placeholders) OR LOWER(sw) IN ($placeholders)',
+      'WHERE word IN ($placeholders) OR sw IN ($placeholders)',
       args,
     );
 
@@ -245,50 +237,6 @@ class StardictService {
     if (!_initialized || _db == null) return 0;
     final result = await _db!.rawQuery('SELECT COUNT(*) as cnt FROM stardict');
     return Sqflite.firstIntValue(result) ?? 0;
-  }
-
-  /// 提取核心词汇（Collins 1-5 星 或 有考试 tag）
-  /// 返回 List<Map>，供 DatabaseService 导入
-  Future<List<Map<String, dynamic>>> extractCoreVocabulary({int batchSize = 5000}) async {
-    if (!_initialized || _db == null) return [];
-
-    final all = <Map<String, dynamic>>[];
-    int offset = 0;
-
-    while (true) {
-      final batch = await _db!.query(
-        'stardict',
-        columns: ['word', 'sw', 'phonetic', 'translation', 'definition', 'pos', 'collins', 'oxford', 'tag', 'bnc', 'frq', 'exchange'],
-        where: 'collins >= 1 OR tag IS NOT NULL AND tag != \'\'',
-        orderBy: 'collins DESC, bnc ASC',
-        limit: batchSize,
-        offset: offset,
-      );
-
-      if (batch.isEmpty) break;
-
-      for (final row in batch) {
-        all.add({
-          'word': row['word'],
-          'sw': row['sw'],
-          'phonetic': row['phonetic'],
-          'meaning': (row['translation'] ?? row['definition'] ?? '').toString(),
-          'pos': row['pos'],
-          'collins': row['collins'],
-          'oxford': row['oxford'],
-          'tag': row['tag'],
-          'bnc': row['bnc'],
-          'frq': row['frq'],
-          'exchange': row['exchange'],
-        });
-      }
-
-      offset += batchSize;
-      // 最多提取 5 万条（安全上限）
-      if (offset >= 50000) break;
-    }
-
-    return all;
   }
 
   /// 数据库文件路径（公开，供外部读取）

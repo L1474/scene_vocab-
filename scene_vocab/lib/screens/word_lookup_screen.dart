@@ -23,7 +23,6 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
 
   List<SearchResult> _results = [];
   bool _searching = false;
-  bool _fromCore = true;
   Timer? _debounce;
 
   @override
@@ -48,29 +47,11 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
 
     setState(() => _searching = true);
 
-    final result = await _dict.search(query);
-
-    if (mounted) {
-      setState(() {
-        _results = result.results;
-        _fromCore = result.fromCore;
-        _searching = false;
-      });
-    }
-  }
-
-  Future<void> _searchFull() async {
-    final query = _controller.text.trim();
-    if (query.isEmpty) return;
-
-    setState(() => _searching = true);
-
-    final results = await _dict.searchFull(query);
+    final results = await _dict.search(query);
 
     if (mounted) {
       setState(() {
         _results = results;
-        _fromCore = false;
         _searching = false;
       });
     }
@@ -201,20 +182,6 @@ class _WordLookupScreenState extends State<WordLookupScreen> {
               onChanged: _onChanged,
             ),
           ),
-
-          // 完整词典兜底按钮
-          if (hasResults && _fromCore && _dict.useStardict && _results.length < 5)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _searchFull,
-                  icon: const Icon(Icons.manage_search, size: 18),
-                  label: Text('在 340 万完整词典中搜索 "$query"'),
-                ),
-              ),
-            ),
 
           const Divider(height: 1),
 

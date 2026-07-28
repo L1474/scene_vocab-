@@ -17,7 +17,6 @@ scene_vocab/.flutter-plugins-dependencies
 # Large binary files (not tracked)
 *.db
 *.apk
-apk_analysis/
 
 # OS
 .DS_Store
@@ -26,9 +25,14 @@ Thumbs.db
 # Node
 node_modules/
 
-# Screenshots & temp (root only)
-/*.png
-/*.jpg
+# Data files (CSV source data)
+scripts/data/
+
+# Screenshots
+screenshots/
+
+# Docs reference images
+docs/reference/*.jpg
 
 # Playwright
 .playwright-mcp/

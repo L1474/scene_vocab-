@@ -170,24 +170,40 @@ class StardictService {
     return results.map((m) => DictEntry.fromMap(m)).toList();
   }
 
-  /// 搜索 — 前缀匹配（输入 "hur" → "hurt", "hurry", "hurricane"）
-  /// 优先精确匹配，然后按词长 + 词频排序
+  /// 检测是否包含中文字符
+  static bool _isChinese(String s) => RegExp(r'[一-鿿]').hasMatch(s);
+
+  /// 搜索 — 英文前缀匹配 / 中文查释义
+  /// "hur" → "hurt", "hurry", "hurricane"
+  /// "测试" → "test", "exam", "trial"
   Future<List<DictEntry>> search(String query, {int limit = 50}) async {
     if (!_initialized || _db == null) return [];
 
-    final q = query.toLowerCase().trim();
+    final q = query.trim();
     if (q.isEmpty) return [];
 
-    // 前缀搜索：word LIKE 'q%' — 利用索引，毫秒级
-    final results = await _db!.rawQuery(
-      'SELECT * FROM stardict WHERE word LIKE ? || \'%\' OR sw LIKE ? || \'%\' '
-      'ORDER BY CASE WHEN LOWER(word) = ? THEN 0 ELSE 1 END, '
-      'LENGTH(word) ASC, collins DESC, bnc ASC '
-      'LIMIT ?',
-      [q, q, q, limit],
-    );
-
-    return results.map((m) => DictEntry.fromMap(m)).toList();
+    if (_isChinese(q)) {
+      // 中文 → 在 definition 中搜索，Collins 常用词优先 + 匹配位置 + 定义长度
+      final results = await _db!.rawQuery(
+        'SELECT * FROM stardict WHERE definition LIKE ? '
+        'ORDER BY CASE WHEN collins >= 3 THEN 0 WHEN collins >= 1 THEN 1 ELSE 2 END, '
+        'INSTR(definition, ?) ASC, LENGTH(definition) ASC, bnc ASC '
+        'LIMIT ?',
+        ['%$q%', q, limit],
+      );
+      return results.map((m) => DictEntry.fromMap(m)).toList();
+    } else {
+      // 英文 → 前缀搜索，利用索引
+      final lowerQ = q.toLowerCase();
+      final results = await _db!.rawQuery(
+        'SELECT * FROM stardict WHERE word LIKE ? || \'%\' OR sw LIKE ? || \'%\' '
+        'ORDER BY CASE WHEN LOWER(word) = ? THEN 0 ELSE 1 END, '
+        'LENGTH(word) ASC, collins DESC, bnc ASC '
+        'LIMIT ?',
+        [lowerQ, lowerQ, lowerQ, limit],
+      );
+      return results.map((m) => DictEntry.fromMap(m)).toList();
+    }
   }
 
   /// 获取常用词（按词频排序）

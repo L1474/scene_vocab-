@@ -75,7 +75,7 @@ class _GlossaryListScreenState extends State<GlossaryListScreen> {
                 controller: notesController,
                 decoration: const InputDecoration(
                   labelText: '备注（可选）',
-                  hintText: '例如：中文称为检索增强生成...',
+                  hintText: '支持 Markdown：**加粗**、`代码`、列表、引用…',
                   border: OutlineInputBorder(),
                 ),
                 maxLines: 3,

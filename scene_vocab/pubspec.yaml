@@ -19,6 +19,7 @@ dependencies:
   intl: ^0.20.2
   image: ^3.3.0
   flutter_tesseract_ocr: ^0.4.31
+  flutter_markdown_plus: ^1.0.12
 
 dev_dependencies:
   flutter_test:

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../models/glossary_term.dart';
 import '../services/database_service.dart';
 import '../services/dictionary_service.dart';
@@ -7,6 +8,7 @@ import 'word_detail_screen.dart';
 /// 术语详情页面 — 三字段：术语名、释义、备注
 ///
 /// 释义中的英文单词可点击跳转到单词详情页
+/// 备注支持 Markdown 渲染（**加粗**、`代码`、列表、引用、标题等）
 class TermDetailScreen extends StatefulWidget {
   final GlossaryTerm term;
 
@@ -81,7 +83,7 @@ class _TermDetailScreenState extends State<TermDetailScreen> {
               TextField(
                 controller: notesController,
                 decoration: const InputDecoration(
-                  labelText: '备注',
+                  labelText: '备注（支持 Markdown）',
                   border: OutlineInputBorder(),
                 ),
                 maxLines: 3,
@@ -124,6 +126,59 @@ class _TermDetailScreenState extends State<TermDetailScreen> {
     await _dbService.insertTermWord(_term.id!, text);
     _wordController.clear();
     _loadWords();
+  }
+
+  /// 备注的 Markdown 渲染样式（等价于 CSS 样式表）
+  ///
+  /// 在主题默认样式基础上定制：标题层级、行内/块级代码、引用、链接、列表、分割线
+  MarkdownStyleSheet _buildMarkdownStyle(ThemeData theme) {
+    final codeBg = theme.colorScheme.surfaceContainerHigh;
+    return MarkdownStyleSheet.fromTheme(theme).copyWith(
+      // 正文与标题层级
+      p: theme.textTheme.bodyLarge,
+      h1: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+      h2: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+      h3: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+      h4: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+      // 行内代码：等宽 + 圆角底色胶囊
+      code: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: 13,
+        color: theme.colorScheme.onSurfaceVariant,
+        backgroundColor: codeBg,
+      ),
+      // 代码块：等宽 + 底色 + 圆角
+      codeblockPadding: const EdgeInsets.all(12),
+      codeblockDecoration: BoxDecoration(
+        color: codeBg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      // 引用：左侧主题色竖线 + 斜体
+      blockquote: theme.textTheme.bodyLarge?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+        fontStyle: FontStyle.italic,
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: theme.colorScheme.primary, width: 3),
+        ),
+      ),
+      // 链接与列表
+      a: theme.textTheme.bodyLarge?.copyWith(
+        color: theme.colorScheme.primary,
+        decoration: TextDecoration.underline,
+      ),
+      listBullet: theme.textTheme.bodyLarge?.copyWith(
+        color: theme.colorScheme.primary,
+      ),
+      // 分割线
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+      ),
+    );
   }
 
   /// 从释义文本中提取英文单词并渲染为可点击片段
@@ -308,9 +363,23 @@ class _TermDetailScreenState extends State<TermDetailScreen> {
                   color: theme.colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  _term.notes!,
-                  style: theme.textTheme.bodyLarge,
+                child: SelectionArea(
+                  child: MarkdownBody(
+                    data: _term.notes!,
+                    styleSheet: _buildMarkdownStyle(theme),
+                    onTapLink: (text, href, title) {
+                      // 备注中可能带链接，点击后提示链接地址（未内置浏览器跳转）
+                      final url = (href ?? text).trim();
+                      if (url.isNotEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(url),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      }
+                    },
+                  ),
                 ),
               ),
             ],

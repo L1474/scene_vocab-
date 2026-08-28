@@ -31,8 +31,8 @@ scripts/data/
 # Screenshots
 screenshots/
 
-# Docs reference images
-docs/reference/*.jpg
+# Docs (个人规划文档，不入库)
+docs/
 
 # Playwright
 .playwright-mcp/
